@@ -50,34 +50,46 @@ jobs:
           output: evidencias/sbom.cdx.json
           exit-code: '0'
 
-      - name: Resumir hallazgos
+      - name: Resumir hallazgos por severidad y tipo
         shell: bash
         run: |
           J=evidencias/vulnerabilidades.json
-          jq -r '.Metadata.OS | "Sistema base: \(.Family) \(.Name)"' "$J"
-          RESUMEN=$(jq -r '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity)
-            | map("\(.[0].Severity)=\(length)") | join(" ")' "$J")
-          echo "::notice title=Trivy resumen::$RESUMEN"
+          V='[.Results[]? as $r | $r.Vulnerabilities[]? | . + {Tipo: $r.Type, Target: $r.Target}]'
+          echo "::notice title=Trivy sistema base::$(jq -r '.Metadata.OS | "\(.Family) \(.Name)"' "$J")"
+          echo "::notice title=Trivy resumen::$(jq -r "$V"' | group_by(.Severity) | map("\(.[0].Severity)=\(length)") | join(" ")' "$J")"
+          echo "::notice title=Trivy por tipo::$(jq -r "$V"' | group_by(.Tipo) | map("\(.[0].Tipo): " + (group_by(.Severity) | map("\(.[0].Severity)=\(length)") | join(","))) | join(" | ")' "$J")"
+          echo "::notice title=Trivy CVE HIGH/CRITICAL unicos::$(jq -r "$V"' | map(select(.Severity=="HIGH" or .Severity=="CRITICAL")) | "\(map(.VulnerabilityID)|unique|length) CVE; con corrección: \(map(select(.FixedVersion // "" | length > 0)) | map(.VulnerabilityID)|unique|length)"' "$J")"
 
-          # Hallazgos HIGH/CRITICAL, únicos por CVE, con versión instalada y corregida.
-          jq -r '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL" or .Severity=="HIGH")]
+      - name: Listar hallazgos con corrección disponible
+        shell: bash
+        run: |
+          J=evidencias/vulnerabilidades.json
+          V='[.Results[]? as $r | $r.Vulnerabilities[]? | . + {Tipo: $r.Type, Target: $r.Target}]'
+          jq -r "$V"' | map(select(.FixedVersion // "" | length > 0))
             | unique_by(.VulnerabilityID + .PkgName)
-            | sort_by(.Severity, .VulnerabilityID)[]
-            | "\(.Severity) \(.VulnerabilityID) \(.PkgName) instalada=\(.InstalledVersion) corregida=\(.FixedVersion // "sin corrección") estado=\(.Status // "-") | \(.Title // "" | .[0:90])"' \
-            "$J" | tee evidencias/altas_criticas.txt | while read -r linea; do
-              echo "::notice title=Trivy HIGH/CRITICAL::$linea"
-            done
+            | sort_by({"CRITICAL":0,"HIGH":1,"MEDIUM":2,"LOW":3,"UNKNOWN":4}[.Severity])[]
+            | "\(.Severity) \(.VulnerabilityID) \(.PkgName) (\(.Tipo)) instalada=\(.InstalledVersion) corregida=\(.FixedVersion) | \(.Title // "" | .[0:80])"' \
+            "$J" | tee evidencias/con_correccion.txt | head -10 | while read -r l; do echo "::notice title=Trivy con corrección::$l"; done
+          echo "Total con corrección: $(wc -l < evidencias/con_correccion.txt)"
+
+      - name: Listar HIGH/CRITICAL sin corrección (muestra)
+        shell: bash
+        run: |
+          J=evidencias/vulnerabilidades.json
+          V='[.Results[]? as $r | $r.Vulnerabilities[]? | . + {Tipo: $r.Type, Target: $r.Target}]'
+          jq -r "$V"' | map(select((.Severity=="HIGH" or .Severity=="CRITICAL") and ((.FixedVersion // "") == "")))
+            | group_by(.VulnerabilityID) | map({id: .[0].VulnerabilityID, sev: .[0].Severity, pkgs: (map(.PkgName)|unique|join(",")), ver: .[0].InstalledVersion, t: (.[0].Title // "" | .[0:70])})
+            | .[] | "\(.sev) \(.id) [\(.pkgs)] instalada=\(.ver) | \(.t)"' \
+            "$J" | tee evidencias/altas_sin_correccion.txt | head -10 | while read -r l; do echo "::notice title=Trivy sin corrección::$l"; done
 
           {
             echo "### Trivy — \`$IMAGEN\`"
-            echo "- $(jq -r '.Metadata.OS | "Sistema base: \(.Family) \(.Name)"' "$J")"
-            echo "- Vulnerabilidades por severidad: $RESUMEN"
+            echo "- Vulnerabilidades por severidad: $(jq -r "$V"' | group_by(.Severity) | map("\(.[0].Severity)=\(length)") | join(" ")' "$J")"
             echo
-            echo "| Severidad | CVE | Paquete | Instalada | Corregida |"
-            echo "|---|---|---|---|---|"
-            jq -r '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL" or .Severity=="HIGH")]
-              | unique_by(.VulnerabilityID + .PkgName) | sort_by(.Severity, .VulnerabilityID)[]
-              | "| \(.Severity) | \(.VulnerabilityID) | \(.PkgName) | \(.InstalledVersion) | \(.FixedVersion // "sin corrección") |"' "$J"
+            echo "#### Con corrección disponible"
+            echo '```'; cat evidencias/con_correccion.txt; echo '```'
+            echo "#### HIGH/CRITICAL sin corrección"
+            echo '```'; cat evidencias/altas_sin_correccion.txt; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Conservar evidencias de seguridad

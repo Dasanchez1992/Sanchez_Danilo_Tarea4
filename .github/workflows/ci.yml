@@ -178,11 +178,10 @@ jobs:
   publicar_imagen:
     name: Publicar en GHCR la imagen comprobada
     needs: comprobar_imagen
+    # Tarea 4: se reutiliza la imagen publicada en la Tarea 3; publicar solo bajo demanda.
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main')
-      ||
-      (github.event_name == 'workflow_dispatch' && inputs.publicar_imagen
-       && github.ref == 'refs/heads/main')
+      github.event_name == 'workflow_dispatch' && inputs.publicar_imagen
+      && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
