@@ -1,87 +1,69 @@
-# Comercial Andina — Portal de pedidos en contenedores (Tarea 3)
+# Comercial Andina — Controles de seguridad y funcionamiento (Tarea 4)
 
-**Objetivo:** publicar la aplicación como imagen de contenedor, reutilizar la misma imagen con configuraciones distintas por entorno (dev/test) y recuperar una versión anterior sin reconstruir.
+**Objetivo:** detectar con comprobaciones automatizadas que una aplicación puede estar *disponible* y aun así tener una **configuración incorrecta** o **componentes vulnerables**, y decidir la entrega con evidencias.
 
-## Imágenes publicadas en GHCR (digests)
+Todas las comprobaciones usan **la misma imagen**, la v2.0 publicada en la Tarea 3, que nunca se reconstruye:
 
-| Versión | Límite predeterminado | Imagen (por digest) | Commit | Ejecución de publicación |
-|---|---|---|---|---|
-| 1.0 | 10 | `ghcr.io/dasanchez1992/sanchez_danilo_tarea3@sha256:03c45eeaec04692403d7807b0f099349ddf36ee79c95149dad4084281e49d1e0` | [`63b1a1d`](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea3/commit/63b1a1df9bef6853c73b904aed3e02012bd5ded4) | [Run 50505397805](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea3/actions/runs/50505397805) |
-| 2.0 | 20 | `ghcr.io/dasanchez1992/sanchez_danilo_tarea3@sha256:2b7e45ba50fd43258bb2310ccba812f410526ede42626917f7a092287af3b181` | [`905fb58`](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea3/commit/905fb58d071fad8f222698f57281243886a26312) | [Run 50505586227](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea3/actions/runs/50505586227) |
+```
+ghcr.io/dasanchez1992/sanchez_danilo_tarea3@sha256:2b7e45ba50fd43258bb2310ccba812f410526ede42626917f7a092287af3b181
+```
 
-Etiquetas: `1.0-63b1a1df9bef-50505397805-1` y `2.0-905fb58d071f-50505586227-1`. Ambas referencias están también en [`despliegue/imagenes.env`](despliegue/imagenes.env).
+## 1. Control operativo: resultados de los tres escenarios
 
-## Ejecución de dev y test y recuperación de versión
+Criterios de aceptación: `/salud` con HTTP 200, `/pedidos/limite` igual a **5**, tasa de errores ≤ 1 % y latencia p90 ≤ 500 ms. Cada escenario hace 20 solicitudes (10 a `/salud` y 10 a `/pedidos/limite`). Cuenta como error cualquier respuesta HTTP incorrecta o resultado funcional distinto del esperado.
 
-Dos contenedores simultáneos desde las imágenes de GHCR (por digest): **dev** en el puerto `8081` y **test** en el `8082`. Resultados de `GET /pedidos/limite`:
+| Escenario | `LIMITE_PEDIDOS` configurado | /salud | Límite observado | Errores | Tasa de errores | Latencia p90 (real) | Decisión | Ejecución |
+|---|---|---|---|---|---|---|---|---|
+| Inicial | 5 | 10/10 HTTP 200 ✅ | 5 ✅ | 0/20 | 0,0 % ✅ | 0,62 ms ✅ | ✅ ACEPTADA | [Run 50570452203](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea4/actions/runs/50570452203) · commit [`a743648`](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea4/commit/a743648e7d57c9d20feb785dea8c9c62a14f02ad) |
+| Problemático | 20 | 10/10 HTTP 200 ✅ | 20 ❌ | 10/20 | **50,0 %** ❌ | 0,77 ms ✅ | ❌ RECHAZADA (ejecución fallida) | [Run 50570835883](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea4/actions/runs/50570835883) · commit [`f915220`](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea4/commit/f915220) |
+| Recuperado | 5 | 10/10 HTTP 200 ✅ | 5 ✅ | 0/20 | 0,0 % ✅ | 0,58 ms ✅ | ✅ ACEPTADA | [Run 50570967245](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea4/actions/runs/50570967245) · commit [`a92fbb4`](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea4/commit/a92fbb4) |
 
-| Escenario | Entorno | Imagen | Respuesta HTTP | Resultado |
-|---|---|---|---|---|
-| Inicial | dev (`:8081`, `LIMITE_PEDIDOS=5`) | v2.0 `sha256:2b7e45ba…` | 200 `{"version": "2.0", "entorno": "dev", "limite_pedidos": 5, "origen": "configurado"}` | ✅ |
-| Inicial | test (`:8082`, sin variable) | v2.0 `sha256:2b7e45ba…` | 200 `{"version": "2.0", "entorno": "test", "limite_pedidos": 20, "origen": "predeterminado"}` | ✅ |
-| Recuperación | dev (`:8081`, `LIMITE_PEDIDOS=5`) | v2.0 `sha256:2b7e45ba…` (mismo contenedor, sin cambios) | 200 `{"version": "2.0", "entorno": "dev", "limite_pedidos": 5, "origen": "configurado"}` | ✅ |
-| Recuperación | test (`:8082`, sin variable) | v1.0 `sha256:03c45eea…` | 200 `{"version": "1.0", "entorno": "test", "limite_pedidos": 10, "origen": "predeterminado"}` | ✅ |
+- **Problemático:** la aplicación estaba **disponible**, porque `/salud` respondió siempre HTTP 200, pero **funcionalmente incorrecta**. Las 10 respuestas de `/pedidos/limite` devolvieron 20 pedidos en lugar de 5, y la tasa de errores subió al 50 %. El workflow terminó con `Entrega RECHAZADA: funcionalidad_limite: límites observados: 20 (criterio límite = 5); tasa_errores: 50.0 % (10/20) (criterio <= 1 %)`. Un control basado solo en `/salud` no habría detectado el problema.
+- **Recuperado:** solo se corrigió la configuración en [`despliegue/control.env`](despliegue/control.env) (`LIMITE_PEDIDOS=20` → `5`). La imagen sigue siendo la misma (mismo digest) y no se reconstruyó.
+- **Latencias:** las métricas reales se registran siempre, incluso cuando la entrega se rechaza. Los valores son muy bajos porque la medición se hace dentro del mismo runner (`127.0.0.1`). El JSON completo y el reporte de cada escenario están en el artefacto `control-operativo-*` de su ejecución.
 
-- **Ejecución en GitHub Actions:** [Run 50505801946 — Ejecutar entornos dev/test y recuperar versión](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea3/actions/runs/50505801946). El workflow comprueba que el contenedor de dev conserva el mismo ID y la misma hora de inicio antes y después de la recuperación.
-- **Ejecución local (Docker Desktop):** mismos resultados. El contenedor de dev (`1a27e5b81617`) siguió en ejecución, y solo se reemplazó el de test (`f0496d8bd630` → `27b47dd8b3bd`).
+## 2. Análisis de vulnerabilidades (Trivy)
 
-La recuperación **no reconstruye ninguna imagen**: solo se elimina el contenedor de test y se ejecuta de nuevo desde la imagen v1.0 ya publicada (`docker rm -f portal-test` + `docker run ... @sha256:03c45eea…`). Dev no se toca.
+[Run 50570664271 — Análisis de vulnerabilidades (Trivy)](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea4/actions/runs/50570664271). Trivy v0.77.0 analizó la imagen v2.0 por digest (base `python:3.12-slim`, Debian 13.8). Las evidencias están en el artefacto `evidencias-trivy` (JSON, SBOM CycloneDX y listados).
 
-### Reproducirlo con Docker Desktop
+| Severidad | Cantidad | Con corrección disponible |
+|---|---|---|
+| CRITICAL | 0 | — |
+| HIGH | 51 (15 CVE únicos, todos en paquetes de Debian) | 0 |
+| MEDIUM | 77 (5 en `pip`) | 5, todas en `pip` |
+| LOW | 69 (1 en `pip`) | 1, en `pip` |
+| UNKNOWN | 11 | 0 |
+
+El control de seguridad, que bloquea si hay **CRITICAL con corrección disponible** (`--severity CRITICAL --ignore-unfixed --exit-code 1`, como en clase), **pasa**.
+
+### Hallazgo relevante
+
+**CVE-2026-6357 — `pip` 25.0.1 (MEDIUM, corregido en pip 26.1):** permite ejecución arbitraria de código o divulgación de información al instalar un *wheel* malicioso. Es relevante porque **tiene corrección disponible** y porque `pip` **no es necesario en tiempo de ejecución**: la aplicación solo usa la biblioteca estándar de Python. Es superficie de ataque innecesaria dentro de la imagen. En el mismo `pip` aparecen otros 5 CVE con corrección: CVE-2026-8643, CVE-2026-3219, CVE-2026-13346, CVE-2025-8869 y CVE-2026-1703.
+
+**Acción recomendada:** en la próxima versión de la imagen, eliminar `pip` de la imagen final o actualizarlo a ≥ 26.2. Por ejemplo, en el `Dockerfile`, antes de `USER`:
+
+```dockerfile
+RUN python -m pip uninstall -y pip
+```
+
+Después hay que reconstruir, volver a pasar el pipeline de comprobación y volver a analizar con Trivy. El hallazgo debería desaparecer y el control operativo debería seguir aceptando la entrega.
+
+**Sobre los 51 HIGH sin corrección** (por ejemplo, `libsqlite3-0` CVE-2026-119586 y CVE-2026-154739, `ncurses` CVE-2025-69720, `util-linux` CVE-2026-76642): por ahora Debian no publica una versión corregida, y la aplicación no usa sqlite, ncurses ni util-linux. **Medida preventiva:** mantener el control que bloquea CRITICAL corregibles y programar un análisis periódico (por ejemplo, semanal con `schedule`) para reconstruir la imagen sobre la base `python:3.12-slim` actualizada en cuanto haya parches. También se puede evaluar una base más mínima (por ejemplo, *distroless*), que reduce el número de paquetes del sistema. Que estén excluidos del bloqueo no significa que sean seguros: se revisan y se aceptan como riesgo residual mientras no haya corrección.
+
+## Scripts y workflows
+
+| Archivo | Función |
+|---|---|
+| [`scripts/medir_portal.py`](scripts/medir_portal.py) | Adaptado del script de clase. Hace 20 o más solicitudes alternando `/salud` y `/pedidos/limite` y evalúa disponibilidad, funcionalidad (límite esperado), tasa de errores y p90 (método de rango más próximo). Guarda JSON y Markdown y devuelve código 1 si la entrega se rechaza. |
+| [`despliegue/control.env`](despliegue/control.env) | Imagen por digest y configuración aplicada (`LIMITE_PEDIDOS`) para el escenario. |
+| [`.github/workflows/control-operativo.yml`](.github/workflows/control-operativo.yml) | Descarga la imagen publicada y la ejecuta con la configuración del escenario. Mide, registra las métricas reales (resumen, anotación y artefacto) y **falla** si algún indicador no cumple. Se ejecuta al cambiar `despliegue/control.env`, o manualmente. |
+| [`.github/workflows/seguridad.yml`](.github/workflows/seguridad.yml) | Trivy (acción fijada por SHA, como en clase): inventario JSON, SBOM CycloneDX, resumen de hallazgos y control que bloquea CRITICAL con corrección. |
+| `ci.yml` y `entornos.yml` | Heredados de la Tarea 3 (pruebas y comprobación de la imagen, y entornos dev/test). En esta tarea la publicación en GHCR solo se hace bajo demanda, porque se reutiliza la imagen de la Tarea 3. |
+
+Ejecución local del control (con la imagen v2.0 en `localhost:8080` y `APP_ENV=test`):
 
 ```bash
-V1=ghcr.io/dasanchez1992/sanchez_danilo_tarea3@sha256:03c45eeaec04692403d7807b0f099349ddf36ee79c95149dad4084281e49d1e0
-V2=ghcr.io/dasanchez1992/sanchez_danilo_tarea3@sha256:2b7e45ba50fd43258bb2310ccba812f410526ede42626917f7a092287af3b181
-
-# Inicial: misma imagen v2.0, dos configuraciones
-docker run -d --name portal-dev  -p 8081:8080 -e APP_ENV=dev -e LIMITE_PEDIDOS=5 "$V2"
-docker run -d --name portal-test -p 8082:8080 -e APP_ENV=test "$V2"
-curl http://localhost:8081/pedidos/limite   # 2.0 -> 5 configurado
-curl http://localhost:8082/pedidos/limite   # 2.0 -> 20 predeterminado
-
-# Recuperación: solo test vuelve a v1.0
-docker rm -f portal-test
-docker run -d --name portal-test -p 8082:8080 -e APP_ENV=test "$V1"
-curl http://localhost:8081/pedidos/limite   # 2.0 -> 5 configurado (sin cambios)
-curl http://localhost:8082/pedidos/limite   # 1.0 -> 10 predeterminado
+python scripts/medir_portal.py --url http://localhost:8080 --version 2.0 --limite-esperado 5
 ```
 
-## Requerimiento implementado
-
-`GET /pedidos/limite` (en [`app/main.py`](app/main.py)) devuelve el límite de pedidos:
-
-| Versión | Sin `LIMITE_PEDIDOS` | Con `LIMITE_PEDIDOS=N` | Valor inválido (`abc`, `0`) |
-|---|---|---|---|
-| 1.0 | 10 (`predeterminado`) | N (`configurado`) | HTTP 500 con mensaje de error |
-| 2.0 | 20 (`predeterminado`) | N (`configurado`) | HTTP 500 con mensaje de error |
-
-Se conservan las funcionalidades anteriores: `/salud` responde `200 activo` y `MAINTENANCE_MODE` sigue **desactivado** (`'false'` en el workflow). Si se activa, responde `503 mantenimiento`, como en la Tarea 2.
-
-## Pruebas
-
-`python -m unittest discover -s tests -v` ejecuta **17 pruebas**:
-- las 4 originales y las 5 de modo de mantenimiento (Tarea 2);
-- 4 pruebas de la lógica del límite: el predeterminado corresponde a la versión, la variable tiene prioridad y se rechazan valores inválidos;
-- 4 pruebas HTTP: `/pedidos/limite` predeterminado, configurado e inválido, y una ruta inexistente que responde 404.
-
-## Pipeline
-
-**[`.github/workflows/ci.yml`](.github/workflows/ci.yml)** — se ejecuta con cada push a `main` que cambia el código:
-
-```
-validar_iac (Bicep) ─┐
-                     ├─► comprobar_imagen ───────────────────► publicar_imagen (GHCR)
-probar_app (17) ─────┘   - docker build                     - carga la MISMA imagen (verifica SHA256 e Image ID)
-                         - contenedor sin variable:         - docker push con etiqueta versión-commit-run
-                           /salud 200 activo,               - obtiene y registra el digest
-                           /pedidos/limite = predeterminado
-                         - contenedor LIMITE_PEDIDOS=5:
-                           /pedidos/limite = 5
-                         - docker save -> artefacto
-```
-
-La imagen publicada es exactamente la que superó las comprobaciones: se exporta con `docker save` y se vuelve a cargar en el job de publicación. Antes de publicarla se verifican su suma SHA256 y su Image ID; no se reconstruye. Los cambios en `README.md` y `despliegue/` no generan imágenes nuevas (`paths-ignore`).
-
-**[`.github/workflows/entornos.yml`](.github/workflows/entornos.yml)** — se ejecuta al cambiar `despliegue/`, o manualmente. Descarga las imágenes por digest, ejecuta dev y test al mismo tiempo, verifica el escenario inicial, recupera solo test a v1.0 y verifica de nuevo con HTTP.
-
-No despliega en Azure.
+> La primera ejecución de `ci.yml` en este repositorio ([run 50570452154](https://github.com/Dasanchez1992/Sanchez_Danilo_Tarea4/actions/runs/50570452154)) intentó publicar una imagen nueva en GHCR y el registro la rechazó (`denied`). Como la Tarea 4 debe usar la imagen ya publicada en la Tarea 3, la publicación quedó desactivada salvo ejecución manual. Las ejecuciones siguientes de `ci.yml` son satisfactorias.
