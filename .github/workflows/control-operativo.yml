@@ -1,0 +1,115 @@
+name: Control operativo de la entrega
+
+# Ejecuta SIEMPRE la misma imagen publicada (por digest) con la configuración de
+# despliegue/control.env y evalúa disponibilidad, funcionalidad, errores y latencia.
+# Cambiar la configuración no reconstruye la imagen.
+'on':
+  push:
+    branches: [main]
+    paths:
+      - 'despliegue/control.env'
+      - 'scripts/medir_portal.py'
+      - '.github/workflows/control-operativo.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Criterios de aceptación de la entrega (independientes de la configuración aplicada).
+env:
+  LIMITE_ESPERADO: '5'
+  MAX_ERRORES_PCT: '1'
+  MAX_P90_MS: '500'
+  SOLICITUDES: '20'
+
+jobs:
+  control_operativo:
+    name: Evaluar entrega (disponibilidad, funcionalidad, errores, p90)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Cargar configuración de despliegue
+        shell: bash
+        run: |
+          set -a; source despliegue/control.env; set +a
+          [[ "$IMAGEN" =~ ^ghcr\.io/.+@sha256:[a-f0-9]{64}$ ]] || { echo "La imagen debe referenciarse por digest"; exit 1; }
+          for v in IMAGEN VERSION_ESPERADA ESCENARIO LIMITE_PEDIDOS; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
+          echo "Escenario: $ESCENARIO | LIMITE_PEDIDOS configurado: $LIMITE_PEDIDOS | esperado: $LIMITE_ESPERADO"
+
+      - name: Descargar la imagen publicada (sin reconstruir)
+        shell: bash
+        run: |
+          docker pull "$IMAGEN"
+          docker image inspect "$IMAGEN" --format 'Image ID: {{.Id}}'
+
+      - name: Ejecutar contenedor con la configuración del escenario
+        shell: bash
+        run: |
+          docker run -d --name portal-control -p 127.0.0.1:8080:8080 \
+            -e APP_ENV=test -e LIMITE_PEDIDOS="$LIMITE_PEDIDOS" "$IMAGEN"
+          for i in {1..15}; do
+            curl -s -o /dev/null --max-time 2 http://127.0.0.1:8080/salud && break
+            sleep 1
+          done
+          docker inspect portal-control --format 'Contenedor {{.Id}} | {{.Config.Image}}'
+          curl -sS http://127.0.0.1:8080/salud; echo
+          curl -sS http://127.0.0.1:8080/pedidos/limite; echo
+
+      - name: Medir y evaluar (20 solicitudes, ambas rutas)
+        id: control
+        shell: bash
+        run: |
+          mkdir -p evidencias
+          set +e
+          python3 scripts/medir_portal.py \
+            --url http://127.0.0.1:8080 \
+            --version "$VERSION_ESPERADA" \
+            --entorno test \
+            --limite-esperado "$LIMITE_ESPERADO" \
+            --solicitudes "$SOLICITUDES" \
+            --max-errores-pct "$MAX_ERRORES_PCT" \
+            --max-p90-ms "$MAX_P90_MS" \
+            --escenario "$ESCENARIO" \
+            --salida-json evidencias/control-operativo.json \
+            --salida-md evidencias/control-operativo.md
+          echo "codigo=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Registrar métricas reales
+        if: always()
+        shell: bash
+        run: |
+          cat evidencias/control-operativo.md >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo
+            echo "- Imagen: \`$IMAGEN\`"
+            echo "- \`LIMITE_PEDIDOS\` configurado: $LIMITE_PEDIDOS (esperado: $LIMITE_ESPERADO)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Métricas ($ESCENARIO)::$(jq -r '"decision=\(.decision) solicitudes=\(.solicitudes) errores=\(.errores) tasa_errores=\(.tasa_errores_pct)% p90=\(.latencia_p90_ms)ms max=\(.latencia_max_ms)ms salud=\(.indicadores.disponibilidad_salud.valor) limite=\(.indicadores.funcionalidad_limite.valor)"' evidencias/control-operativo.json)"
+
+      - name: Conservar evidencias del control operativo
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: control-operativo-${{ github.run_number }}
+          path: evidencias/
+          if-no-files-found: warn
+
+      - name: Decisión de entrega
+        shell: bash
+        run: |
+          if [ "${{ steps.control.outputs.codigo }}" != "0" ]; then
+            echo "::error title=Entrega RECHAZADA::$(jq -r '[.indicadores | to_entries[] | select(.value.cumple | not) | "\(.key): \(.value.valor) (criterio \(.value.criterio))"] | join("; ")' evidencias/control-operativo.json)"
+            exit 1
+          fi
+          echo "Entrega ACEPTADA: todos los indicadores cumplen los criterios."
+
+      - name: Mostrar logs y limpiar contenedor
+        if: always()
+        shell: bash
+        run: |
+          docker logs portal-control 2>&1 | tail -30 || true
+          docker rm -f portal-control || true

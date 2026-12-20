@@ -8,6 +8,9 @@ name: Construir, comprobar y publicar imagen
       - 'README.md'
       - 'despliegue/**'
       - '.github/workflows/entornos.yml'
+      - '.github/workflows/control-operativo.yml'
+      - '.github/workflows/seguridad.yml'
+      - 'scripts/**'
 
   pull_request:
     branches: [main]

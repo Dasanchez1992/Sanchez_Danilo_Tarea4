@@ -1,0 +1,99 @@
+name: Análisis de vulnerabilidades (Trivy)
+
+# Analiza exactamente la imagen publicada en la Tarea 3 (v2.0), identificada por digest.
+'on':
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/seguridad.yml'
+      - 'despliegue/control.env'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trivy:
+    name: Escanear imagen publicada con Trivy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar configuración
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: despliegue
+
+      - name: Seleccionar imagen por digest
+        shell: bash
+        run: |
+          set -a; source despliegue/control.env; set +a
+          [[ "$IMAGEN" =~ ^ghcr\.io/.+@sha256:[a-f0-9]{64}$ ]]
+          echo "IMAGEN=$IMAGEN" >> "$GITHUB_ENV"
+          mkdir -p evidencias
+
+      - name: Inventario completo de vulnerabilidades (JSON)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          version: v0.77.0
+          image-ref: ${{ env.IMAGEN }}
+          scanners: vuln
+          format: json
+          output: evidencias/vulnerabilidades.json
+          exit-code: '0'
+
+      - name: Generar SBOM (CycloneDX)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          version: v0.77.0
+          image-ref: ${{ env.IMAGEN }}
+          format: cyclonedx
+          output: evidencias/sbom.cdx.json
+          exit-code: '0'
+
+      - name: Resumir hallazgos
+        shell: bash
+        run: |
+          J=evidencias/vulnerabilidades.json
+          jq -r '.Metadata.OS | "Sistema base: \(.Family) \(.Name)"' "$J"
+          RESUMEN=$(jq -r '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity)
+            | map("\(.[0].Severity)=\(length)") | join(" ")' "$J")
+          echo "::notice title=Trivy resumen::$RESUMEN"
+
+          # Hallazgos HIGH/CRITICAL, únicos por CVE, con versión instalada y corregida.
+          jq -r '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL" or .Severity=="HIGH")]
+            | unique_by(.VulnerabilityID + .PkgName)
+            | sort_by(.Severity, .VulnerabilityID)[]
+            | "\(.Severity) \(.VulnerabilityID) \(.PkgName) instalada=\(.InstalledVersion) corregida=\(.FixedVersion // "sin corrección") estado=\(.Status // "-") | \(.Title // "" | .[0:90])"' \
+            "$J" | tee evidencias/altas_criticas.txt | while read -r linea; do
+              echo "::notice title=Trivy HIGH/CRITICAL::$linea"
+            done
+
+          {
+            echo "### Trivy — \`$IMAGEN\`"
+            echo "- $(jq -r '.Metadata.OS | "Sistema base: \(.Family) \(.Name)"' "$J")"
+            echo "- Vulnerabilidades por severidad: $RESUMEN"
+            echo
+            echo "| Severidad | CVE | Paquete | Instalada | Corregida |"
+            echo "|---|---|---|---|---|"
+            jq -r '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL" or .Severity=="HIGH")]
+              | unique_by(.VulnerabilityID + .PkgName) | sort_by(.Severity, .VulnerabilityID)[]
+              | "| \(.Severity) | \(.VulnerabilityID) | \(.PkgName) | \(.InstalledVersion) | \(.FixedVersion // "sin corrección") |"' "$J"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Conservar evidencias de seguridad
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: evidencias-trivy
+          path: evidencias/
+          if-no-files-found: warn
+
+      - name: Control de seguridad (CRITICAL con corrección disponible bloquea)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          version: v0.77.0
+          image-ref: ${{ env.IMAGEN }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
